@@ -4,6 +4,8 @@ import sys
 import threading
 import time
 
+from broker.subscriptions import SubscriptionTable, valid_filter, valid_topic
+from eventcast import header as ev
 from subcontrol import header as h
 from subcontrol.framing import ConnectionClosed, recv_msg, send_msg
 
@@ -20,8 +22,8 @@ class ClientSession:
         self.ip = ip
         self.udp_port = udp_port
         self.conn = conn
-        self.topics = {}     # publicador: tópico -> qos
-        self.filters = {}    # subscritor: filtro -> qos
+        self.topics = {}              # publicador: tópico registado -> qos
+        self.seq = ev.SeqCounter()    # numeração dos datagramas enviados a este cliente
 
 
 class Broker:
@@ -32,7 +34,9 @@ class Broker:
         self.data_port = cfg.integer("data_port")
         self.duration = cfg.number("duration")
         self.sessions = {}
+        self.table = SubscriptionTable()
         self.lock = threading.Lock()
+        self.stats = {"rx": 0, "invalidos": 0, "descartados": 0, "tx": 0}
 
     def log(self, msg):
         print(f"[broker {self.node_id}] {msg}", file=sys.stderr, flush=True)
@@ -49,10 +53,15 @@ class Broker:
         return s
 
     def _drop(self, s):
+        self.table.remove_session(s.session_id)
         with self.lock:
             self.sessions.pop(s.session_id, None)
 
-    # ---- um cliente (uma thread por ligação) --------------------------------
+    def _session(self, sid):
+        with self.lock:
+            return self.sessions.get(sid)
+
+    # ---- plano de controlo: um cliente por thread ---------------------------
     def serve_client(self, conn, addr):
         session = None
         try:
@@ -87,26 +96,68 @@ class Broker:
     def _handle(self, session, conn, msg_type, body):
         if msg_type == h.REGISTER and session.role == h.ROLE_PUBLISHER:
             req_id, qos, topic = h.unpack_register(body)
-            ok = qos in (1, 2)
+            ok = qos in (1, 2) and valid_topic(topic)
             if ok:
                 session.topics[topic] = qos
         elif msg_type == h.SUBSCRIBE and session.role == h.ROLE_SUBSCRIBER:
             req_id, qos, flt = h.unpack_subscribe(body)
-            ok = qos in (1, 2)
+            ok = qos in (1, 2) and valid_filter(flt)
             if ok:
-                session.filters[flt] = qos
+                self.table.add(session.session_id, flt, qos)
         elif msg_type == h.UNSUBSCRIBE and session.role == h.ROLE_SUBSCRIBER:
             req_id, flt = h.unpack_unsubscribe(body)
-            session.filters.pop(flt, None)
+            self.table.remove(session.session_id, flt)
             ok = True
         else:
             raise h.ProtocolError(f"mensagem inesperada: tipo {msg_type}")
         send_msg(conn, h.REQ_ACK,
                  h.pack_req_ack(req_id, h.STATUS_OK if ok else h.STATUS_ERROR))
 
+    # ---- plano de dados ------------------------------------------------------
+    def _data_loop(self, udp, end):
+        udp.settimeout(0.2)
+        while time.monotonic() < end:
+            try:
+                data, addr = udp.recvfrom(65535)
+            except socket.timeout:
+                continue
+            except ConnectionResetError:
+                continue
+            except OSError:
+                break
+            self.stats["rx"] += 1
+            try:
+                pkt = ev.parse(data)
+            except ev.DatagramError:
+                self.stats["invalidos"] += 1
+                continue
+            if not isinstance(pkt, ev.Data):
+                continue                      # os ACK entram na fase 2
+            sess = self._session(pkt.session_id)
+            if (sess is None or sess.role != h.ROLE_PUBLISHER
+                    or (sess.ip, sess.udp_port) != addr
+                    or pkt.topic not in sess.topics):
+                self.stats["descartados"] += 1
+                continue
+            self._fanout(udp, pkt)
+
+    def _fanout(self, udp, pkt):
+        """Um datagrama por subscritor interessado (cópia única por subscritor)."""
+        for sid, filter_qos in self.table.match(pkt.topic).items():
+            sub = self._session(sid)
+            if sub is None:
+                continue
+            qos = min(pkt.qos, filter_qos)
+            dgram = ev.pack_data(sub.session_id, sub.seq.next(),
+                                 pkt.message_id, pkt.topic, pkt.payload, qos=qos)
+            try:
+                udp.sendto(dgram, (sub.ip, sub.udp_port))
+                self.stats["tx"] += 1
+            except OSError:
+                pass
+
     # ---- ciclo principal -----------------------------------------------------
     def serve(self):
-        # reserva já a porta UDP de dados (ainda sem uso: EventCast vem a seguir)
         udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         udp.bind((self.bind, self.data_port))
         lsock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -117,6 +168,9 @@ class Broker:
         self.log(f"a escutar tcp={self.bind}:{self.control_port} "
                  f"udp={self.bind}:{self.data_port}")
         end = time.monotonic() + self.duration
+        data_thread = threading.Thread(target=self._data_loop, args=(udp, end),
+                                       daemon=True)
+        data_thread.start()
         try:
             while time.monotonic() < end:
                 try:
@@ -126,6 +180,7 @@ class Broker:
                 threading.Thread(target=self.serve_client, args=(conn, addr),
                                  daemon=True).start()
         finally:
+            data_thread.join(timeout=1)
             lsock.close()
             udp.close()
             with self.lock:
@@ -134,6 +189,10 @@ class Broker:
                         s.conn.shutdown(socket.SHUT_RDWR)
                     except OSError:
                         pass
+            self.log(f"datagramas: recebidos={self.stats['rx']} "
+                     f"entregues={self.stats['tx']} "
+                     f"inválidos={self.stats['invalidos']} "
+                     f"descartados={self.stats['descartados']}")
 
 
 def run(node_id, cfg):
