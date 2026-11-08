@@ -3,6 +3,8 @@ import sys
 import time
 
 from eventcast import header as ev
+from eventcast import transport
+from eventcast.reliability import Receiver
 from eventlog import EventLog
 from subcontrol import client
 from subcontrol import header as h
@@ -24,9 +26,10 @@ def run(node_id, cfg):
         sys.exit(1)
 
     # TODO fase 4: executar as ações 'at' (cfg.actions()) à hora certa
-    # TODO fase 2: confirmar (ACK) cada DATA; fase 3: eliminar duplicados em qos=2
     end = t0 + cfg.number("duration")
     broker_addr = (sess.broker_ip, sess.data_port)
+    receiver = Receiver()
+    entregas = duplicados_seq = 0
     while True:
         remaining = end - time.monotonic()
         if remaining <= 0:
@@ -34,9 +37,7 @@ def run(node_id, cfg):
         sess.udp.settimeout(min(remaining, 0.2))
         try:
             data, addr = sess.udp.recvfrom(65535)
-        except socket.timeout:
-            continue
-        except ConnectionResetError:
+        except (socket.timeout, ConnectionResetError):
             continue
         if addr != broker_addr:
             continue                           # só aceita datagramas do broker
@@ -46,7 +47,21 @@ def run(node_id, cfg):
             continue
         if not isinstance(pkt, ev.Data) or pkt.session_id != sess.session_id:
             continue
+        res = receiver.on_data(pkt.seq)
+        if res is None:                        # fora da janela: ignora
+            continue
+        dup, ack_seq, sack = res
+        # confirma sempre, mesmo um duplicado: o ACK anterior pode ter-se perdido
+        transport.sendto(sess.udp, ev.pack_ack(sess.session_id, ack_seq, sack),
+                         broker_addr)
+        # G1 (at-least-once): o recetor não guarda estado de duplicados, por isso
+        # uma publicação retransmitida fica registada tantas vezes quantas chegar.
+        # G2 (fase 3): aqui entra a consulta à tabela de duplicados quando qos == 2.
         log.write(pkt.topic, str(pkt.message_id))
+        entregas += 1
+        duplicados_seq += dup
 
+    print(f"[subscriber {node_id}] entregas={entregas} "
+          f"retransmissões recebidas={duplicados_seq}", file=sys.stderr, flush=True)
     sess.close()
     log.close()

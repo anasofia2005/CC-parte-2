@@ -1,9 +1,12 @@
 import random
+import socket
 import sys
 import threading
 import time
 
 from eventcast import header as ev
+from eventcast import transport
+from eventcast.reliability import TICK, Sender
 from eventlog import EventLog
 from subcontrol import client
 from subcontrol import header as h
@@ -15,7 +18,7 @@ def _payload(topic):
     return f"{metrica}={random.uniform(10, 40):.1f}".encode()
 
 
-def _flow(sess, log, spec, seq, dest):
+def _flow(sess, log, spec, sender):
     """Um fluxo: count publicações a rate por segundo; message_id = 1, 2, 3..."""
     interval = 1.0 / spec.rate if spec.rate > 0 else 0.0
     t0 = time.monotonic()
@@ -23,10 +26,29 @@ def _flow(sess, log, spec, seq, dest):
         wait = t0 + (mid - 1) * interval - time.monotonic()
         if wait > 0:
             time.sleep(wait)
-        dgram = ev.pack_data(sess.session_id, seq.next(), mid, spec.topic,
-                             _payload(spec.topic), qos=spec.qos)
-        sess.udp.sendto(dgram, dest)
+        payload = _payload(spec.topic)
+        make = lambda seq, mid=mid, payload=payload: ev.pack_data(
+            sess.session_id, seq, mid, spec.topic, payload, qos=spec.qos)
+        while not sender.submit(make):          # fila cheia: espera, não perde
+            time.sleep(0.005)
         log.write(spec.topic, str(mid))
+
+
+def _drain_acks(sess, dest, sender):
+    """Lê ACK do broker durante um TICK e trata dos temporizadores."""
+    sess.udp.settimeout(TICK)
+    try:
+        data, addr = sess.udp.recvfrom(65535)
+    except (socket.timeout, ConnectionResetError):
+        data = None
+    if data is not None and addr == dest:
+        try:
+            pkt = ev.parse(data)
+        except ev.DatagramError:
+            pkt = None
+        if isinstance(pkt, ev.Ack) and pkt.session_id == sess.session_id:
+            sender.on_ack(pkt.ack_seq, pkt.sack)
+    sender.tick()
 
 
 def run(node_id, cfg):
@@ -43,16 +65,32 @@ def run(node_id, cfg):
         log.close()
         sys.exit(1)
 
-    time.sleep(cfg.number("start_after"))
-    seq = ev.SeqCounter()                       # numeração do salto publicador -> broker
     dest = (sess.broker_ip, sess.data_port)
-    threads = [threading.Thread(target=_flow, args=(sess, log, spec, seq, dest))
+    sender = Sender(lambda d: transport.sendto(sess.udp, d, dest))
+    time.sleep(cfg.number("start_after"))
+    threads = [threading.Thread(target=_flow, args=(sess, log, spec, sender))
                for spec in cfg.publishes()]
     for t in threads:
         t.start()
+
+    # recebe ACK e retransmite; depois da última publicação continua até drain
+    drain = cfg.number("drain")
+    drain_start = None
+    while True:
+        _drain_acks(sess, dest, sender)
+        if all(not t.is_alive() for t in threads):
+            now = time.monotonic()
+            if drain_start is None:
+                drain_start = now
+            if sender.idle() or now - drain_start >= drain:
+                break
     for t in threads:
         t.join()
-    # TODO fase 2: aqui o publicador continua a retransmitir até drain
-    time.sleep(cfg.number("drain"))
+
+    s = sender.stats
+    pend = sender.backlog()
+    print(f"[publisher {node_id}] enviados={s['enviados']} "
+          f"retransmitidos={s['retx']} confirmados={s['confirmados']} "
+          f"por confirmar={pend}", file=sys.stderr, flush=True)
     sess.close()
     log.close()

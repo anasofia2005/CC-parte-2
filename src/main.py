@@ -2,6 +2,7 @@ import argparse
 import sys
 
 from config import Config, ConfigError
+from eventcast import transport
 
 
 def main():
@@ -16,6 +17,8 @@ def main():
     except (OSError, ConfigError) as e:
         print(f"erro de configuração: {e}", file=sys.stderr)
         return 2
+
+    transport.configure(f"{args.role}:{args.id}")   # gancho de perdas (só em testes)
 
     if args.role == "broker":
         from broker.broker import run

@@ -36,8 +36,7 @@ class TestEntrega(unittest.TestCase):
 
             def conf(name, text):
                 p = os.path.join(tmp, name + ".conf")
-                with open(p, "w") as f:
-                    f.write(text)
+                open(p, "w").write(text)
                 return p
 
             confs = {

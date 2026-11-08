@@ -79,8 +79,8 @@ class TestSeq(unittest.TestCase):
     def test_contador(self):
         c = ev.SeqCounter()
         self.assertEqual([c.next() for _ in range(3)], [1, 2, 3])
-        c._n = 0xFFFFFFFF
-        self.assertEqual(c.next(), 1)                  # dá a volta, sem 0
+        c._n = 0xFFFFFFFE
+        self.assertEqual([c.next(), c.next(), c.next()], [0xFFFFFFFF, 0, 1])  # dá a volta
 
 
 if __name__ == "__main__":

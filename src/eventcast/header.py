@@ -105,13 +105,19 @@ def parse(datagram):
 
 
 # ---- números de sequência (32 bits, com volta) --------------------------------
+def seq_add(a, n):
+    """a + n em aritmética modular de 32 bits."""
+    return (a + n) & MASK32
+
+
 def seq_lt(a, b):
     """a < b em aritmética modular de 32 bits."""
     return a != b and ((b - a) & MASK32) < 0x80000000
 
 
 class SeqCounter:
-    """Gerador thread-safe de números de sequência, a começar em 1."""
+    """Gerador thread-safe de números de sequência: 1, 2, 3, ... e, depois de
+    2^32 - 1, volta a 0 (a aritmética é módulo 2^32, como no TCP)."""
 
     def __init__(self):
         self._n = 0
@@ -119,5 +125,5 @@ class SeqCounter:
 
     def next(self):
         with self._lock:
-            self._n = (self._n + 1) & MASK32 or 1     # nunca devolve 0
+            self._n = (self._n + 1) & MASK32
             return self._n
