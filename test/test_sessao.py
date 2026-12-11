@@ -43,7 +43,7 @@ class TestSessao(unittest.TestCase):
         cls.dport = free_port(socket.SOCK_DGRAM)
         conf = write_conf(os.path.join(cls.tmp.name, "broker.conf"),
                           f"bind = 127.0.0.1\ncontrol_port = {cls.cport}\n"
-                          f"data_port = {cls.dport}\nduration = 20\n"
+                          f"data_port = {cls.dport}\nduration = 40\n"
                           f"evict_after = 5\n")
         cls.broker = subprocess.Popen(
             [sys.executable, MAIN, "broker", "--id", "b1", "--config", conf],
@@ -139,6 +139,56 @@ class TestSessao(unittest.TestCase):
                                text=True, timeout=15)
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertIn(f"data_port={self.dport}", r.stderr)
+
+    def test_dois_publicadores_entregam(self):
+        """Dois publicadores em paralelo, tópicos disjuntos, um subscritor dos dois.
+
+        O message_id recomeça em 1 em cada um; a entrega compara (tópico, message_id).
+        """
+        d = self.tmp.name
+        specs = {
+            "pub1": ("north/station7/temperature", 4),
+            "pub2": ("south/station1/humidity", 3),
+        }
+        procs = []
+        for name, (topic, count) in specs.items():
+            cfg = write_conf(os.path.join(d, name + "-multi.conf"),
+                f"broker_control = 127.0.0.1:{self.cport}\n"
+                f"log = {d}/{name}-multi.log\nstart_after = 1\ndrain = 2\n"
+                f"publish = {topic} qos=1 count={count} rate=10\n")
+            procs.append(subprocess.Popen(
+                [sys.executable, MAIN, "publisher", "--id", name, "--config", cfg],
+                stderr=subprocess.PIPE, text=True))
+        sub = write_conf(os.path.join(d, "sub-multi.conf"),
+            f"broker_control = 127.0.0.1:{self.cport}\n"
+            f"log = {d}/sub-multi.log\nduration = 4\n"
+            "subscribe = north/station7/* qos=1\n"
+            "subscribe = south/* qos=1\n")
+        procs.append(subprocess.Popen(
+            [sys.executable, MAIN, "subscriber", "--id", "sub1", "--config", sub],
+            stderr=subprocess.PIPE, text=True))
+        erros = []
+        for p in procs:
+            err = p.communicate(timeout=20)[1]
+            erros.append(err)
+            self.assertEqual(p.returncode, 0, err)
+
+        ref = []
+        vistos = []
+        for name, (topic, count) in specs.items():
+            with open(os.path.join(d, name + "-multi.log")) as f:
+                linhas = [l.split() for l in f.read().splitlines()]
+            self.assertEqual(len(linhas), count, erros[0])
+            self.assertTrue(all(l[1] == name and l[2] == topic for l in linhas))
+            ref.extend((l[2], l[3]) for l in linhas)
+            vistos.extend(l[3] for l in linhas)
+        self.assertEqual(len(ref), len(set(ref)))
+        self.assertGreater(len(vistos), len(set(vistos)))    # ids repetidos entre pubs
+        with open(os.path.join(d, "sub-multi.log")) as f:
+            sub_linhas = [l.split() for l in f.read().splitlines()]
+        self.assertTrue(all(l[1] == "sub1" for l in sub_linhas))
+        self.assertEqual({(l[2], l[3]) for l in sub_linhas}, set(ref))
+        self.assertEqual(len(sub_linhas), len(ref))
 
 
 if __name__ == "__main__":

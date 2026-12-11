@@ -250,6 +250,38 @@ class TestSimulacaoComPerdas(unittest.TestCase):
         self.assertEqual(s.stats["retx"], 0)
         self.assertEqual(len(recebidos), 200)
 
+    def test_dois_publicadores_message_id_repete(self):
+        """Dois emissores, cada um com a sua sessão. O message_id recomeça em 1
+        nos dois; o que os distingue neste salto é o session_id, não o id."""
+        clock, acks = Relogio(), []
+        recebidos = []
+
+        def canal(d):
+            p = ev.parse(d)
+            recebidos.append((p.session_id, p.message_id, p.topic))
+            acks.append((p.session_id, p.seq + 1))
+
+        s1 = Sender(canal, window=4, clock=clock)
+        s2 = Sender(canal, window=4, clock=clock)
+        for mid in range(1, 6):
+            s1.submit(lambda seq, mid=mid: ev.pack_data(1, seq, mid, "a/b/c", b"x"))
+            s2.submit(lambda seq, mid=mid: ev.pack_data(2, seq, mid, "d/e/f", b"y"))
+        emissores = {1: s1, 2: s2}
+        passos = 0
+        while not (s1.idle() and s2.idle()):
+            for sid, a in acks:
+                emissores[sid].on_ack(a, 0)
+            acks.clear()
+            clock.avancar(0.05)
+            s1.tick()
+            s2.tick()
+            passos += 1
+            self.assertLess(passos, 1000, "não convergiu")
+        self.assertEqual(sorted((m, t) for sid, m, t in recebidos if sid == 1),
+                         [(1, "a/b/c"), (2, "a/b/c"), (3, "a/b/c"), (4, "a/b/c"), (5, "a/b/c")])
+        self.assertEqual(sorted((m, t) for sid, m, t in recebidos if sid == 2),
+                         [(1, "d/e/f"), (2, "d/e/f"), (3, "d/e/f"), (4, "d/e/f"), (5, "d/e/f")])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

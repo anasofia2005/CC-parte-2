@@ -51,6 +51,18 @@ class TestTabela(unittest.TestCase):
         t.add(1, "north/*", 2)
         self.assertEqual(t.match("north/station7/temperature"), {1: 2})
 
+    def test_publicacoes_de_varios_publicadores(self):
+        """Cada tópico é de um publicador. O mesmo subscritor pode receber os dois;
+        um filtro que não casa não recebe o do outro."""
+        t = SubscriptionTable()
+        t.add(1, "north/*", 1)
+        t.add(2, "south/station1/*", 2)
+        t.add(2, "east/*", 1)
+        self.assertEqual(t.match("north/station7/temperature"), {1: 1})
+        self.assertEqual(t.match("south/station1/humidity"), {2: 2})
+        self.assertEqual(t.match("east/station3/pm25"), {2: 1})
+        self.assertEqual(t.match("west/station9/wind"), {})
+
     def test_remover(self):
         t = SubscriptionTable()
         t.add(1, "north/*", 1)

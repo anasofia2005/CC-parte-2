@@ -17,6 +17,13 @@ from subcontrol.framing import (ConnectionClosed, recv_msg,   # noqa: E402
 
 
 class TestBodies(unittest.TestCase):
+    def test_dois_publicadores(self):
+        a = h.pack_hello(h.ROLE_PUBLISHER, 5000, "pub1")
+        b = h.pack_hello(h.ROLE_PUBLISHER, 5001, "pub2")
+        self.assertNotEqual(a, b)
+        self.assertEqual(h.unpack_hello(a), (h.ROLE_PUBLISHER, 5000, "pub1"))
+        self.assertEqual(h.unpack_hello(b), (h.ROLE_PUBLISHER, 5001, "pub2"))
+
     def test_hello_roundtrip(self):
         b = h.pack_hello(h.ROLE_SUBSCRIBER, 9001, "sub1")
         self.assertEqual(h.unpack_hello(b), (h.ROLE_SUBSCRIBER, 9001, "sub1"))

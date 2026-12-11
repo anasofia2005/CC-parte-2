@@ -28,6 +28,17 @@ class TestData(unittest.TestCase):
         self.assertEqual(len(d), ev.DATA_HDR_SIZE + 5 + 2)
         self.assertEqual(ev.DATA_HDR_SIZE, 17)
 
+    def test_dois_publicadores_mesmo_message_id(self):
+        """O message_id recomeça em cada publicador; a sessão e o tópico distinguem-nos."""
+        a = ev.pack_data(0x11111111, 1, 1, "north/station7/temperature", b"t=1", qos=1)
+        b = ev.pack_data(0x22222222, 1, 1, "south/station1/humidity", b"h=2", qos=2)
+        pa, pb = ev.parse(a), ev.parse(b)
+        self.assertEqual((pa.message_id, pb.message_id), (1, 1))
+        self.assertEqual((pa.seq, pb.seq), (1, 1))
+        self.assertNotEqual(pa.session_id, pb.session_id)
+        self.assertEqual((pa.topic, pb.topic),
+                         ("north/station7/temperature", "south/station1/humidity"))
+
     def test_payload_vazio(self):
         self.assertEqual(ev.parse(ev.pack_data(1, 1, 1, "a/b/c")).payload, b"")
 
