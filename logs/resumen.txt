@@ -1,0 +1,10 @@
+== Prueba con loss=10% en L1, qos=1, 200 pubs a 10/s ==
+lineas pub1: 200
+lineas sub1: 228
+distintas: 200
+repetidas: 25
+retransmisiones (flags=05) broker->sub1: 37
+duracion ms: 19952
+
+== Prueba sin perdida, qos=1, 200 pubs a 10/s ==
+lineas pub1: 200, sub1: 200, repetidas: 0, duracion aprox. 20 s
